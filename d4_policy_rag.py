@@ -1,9 +1,10 @@
 
 """Build and evaluate a ChromaDB retrieval-augmented policy assistant."""
 
+
 from pathlib import Path
 import re
-
+import mock_llm
 import pandas as pd
 import chromadb
 from chromadb.utils import embedding_functions
@@ -18,7 +19,12 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 
 OUTPUT_FILE = OUTPUT_DIR / "rag_eval.csv"
 
-FALLBACK = "I do not have enough information in the provided policy context to answer this question."
+FALLBACK = "I don't have enough information to answer that."
+RAG_STATE = {
+    "client": None,
+    "collection": None,
+    "threshold": None,
+}
 
 EMBEDDING_FUNCTION = embedding_functions.SentenceTransformerEmbeddingFunction(
     model_name="all-MiniLM-L6-v2"
@@ -39,18 +45,18 @@ def chunk_text(text, size=400, overlap=60):
 
 
 
-def build_vector_store(size=400, overlap=60):
+def build_vector_store(size=400, overlap=60, collection_name="policy_chunks"):
     """Create an in-memory cosine-distance ChromaDB collection from policy files."""
     client = chromadb.Client()
 
     # Delete the previous collection if it exists.
     try:
-        client.delete_collection(name="policy_chunks")
+        client.delete_collection(name=collection_name)
     except Exception:
         pass
 
     collection = client.create_collection(
-        name="policy_chunks",
+        name=collection_name,
         embedding_function=EMBEDDING_FUNCTION,
         metadata={"hnsw:space": "cosine"},
     )
@@ -106,6 +112,35 @@ def retrieve(collection, query, k=3):
     return retrieved
 
 
+def keyword_baseline(question, policy_files):
+    """Find the policy file with the most shared non-stop words."""
+    question_words = (
+        set(re.findall(r"[a-z]+", question.lower()))
+        - mock_llm.STOP
+    )
+
+    scores = {}
+
+    for policy_path in sorted(policy_files):
+        policy_text = policy_path.read_text(encoding="utf-8")
+        policy_words = (
+            set(re.findall(r"[a-z]+", policy_text.lower()))
+            - mock_llm.STOP
+        )
+
+        scores[policy_path.name] = len(
+            question_words & policy_words
+        )
+
+    # Highest score wins; alphabetical filename breaks ties.
+    best_file = min(
+        scores,
+        key=lambda name: (-scores[name], name)
+    )
+
+    return best_file, scores[best_file]
+
+
 def build_context(chunks):
     """Format retrieved chunks with their source filenames."""
     return "\n\n".join(
@@ -141,6 +176,28 @@ say that you do not have enough information to answer.
         {"role": "user", "content": user_message},
     ])
 
+def answer(question):
+    """Return a policy-grounded answer and its source filenames."""
+    collection = RAG_STATE["collection"]
+    threshold = RAG_STATE["threshold"]
+
+    if collection is None or threshold is None:
+        raise RuntimeError(
+            "The policy retrieval system has not been initialized."
+        )
+
+    chunks = retrieve(collection, question, k=3)
+
+    if not chunks or chunks[0]["similarity"] < threshold:
+        return FALLBACK, []
+
+    response = answer_grounded(question, chunks, threshold)
+
+    sources = list(dict.fromkeys(
+        chunk["source"] for chunk in chunks
+    ))
+
+    return response, sources
 
 def answer_ungrounded(question):
     """Answer using the intentionally ungrounded policy-assistant prompt."""
@@ -265,6 +322,7 @@ def evaluate_chunk_size(questions, size, overlap):
     client, collection, chunk_count = build_vector_store(
         size=size,
         overlap=overlap,
+        collection_name=f"policy_chunks_{size}_{overlap}",
     )
 
     answerable = questions[
@@ -348,6 +406,10 @@ def main():
     questions,
     )
 
+    RAG_STATE["client"] = client
+    RAG_STATE["collection"] = collection
+    RAG_STATE["threshold"] = threshold
+
     evaluation.to_csv(
         OUTPUT_FILE,
         index=False,
@@ -356,7 +418,38 @@ def main():
     print("\nMAIN RETRIEVAL EVALUATION")
     print("Saved:", OUTPUT_FILE)
     print("Top-3 retrieval hits:", evaluation["hit_at_3"].sum())
+    answerable_mask = (
+        evaluation["expected_file"].notna()
+        & (evaluation["expected_file"].astype(str).str.strip() != "")
+    )
 
+    answerable_results = evaluation[answerable_mask]
+
+    top1_correct = (
+        answerable_results["top1_source"]
+        == answerable_results["expected_file"]
+    ).sum()
+
+    print(
+        "Top-1 retrieval hits:",
+        f"{top1_correct}/{len(answerable_results)}"
+    )
+
+    keyword_correct = 0
+
+    for _, row in answerable_results.iterrows():
+        predicted_file, _ = keyword_baseline(
+            row["question"],
+            policy_files
+        )
+
+        if predicted_file == row["expected_file"]:
+            keyword_correct += 1
+
+    print(
+        "Keyword baseline top-1 accuracy:",
+        f"{keyword_correct}/{len(answerable_results)}"
+    )
     # Report grounded answers and unanswerable questions.
     answerable = questions[
         questions["expected_file"].notna()
@@ -388,6 +481,7 @@ def main():
         len(ungrounded_answers),
     )
 
+
     # Compare the smaller 200/30 chunking configuration.
     mock_llm.reset()
 
@@ -400,9 +494,7 @@ def main():
     print("\nCHUNK SIZE COMPARISON")
     print(comparison)
 
-    print("\n400/60 configuration:")
-    print("Chunks:", chunk_count)
-    print("Expected total: 13")
+
 
 
 if __name__ == "__main__":

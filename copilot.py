@@ -1,7 +1,7 @@
 
 """Generate validated retention briefs for high-priority Tata Play subscribers."""
 
-from chromadb.api.models import AsyncCollection
+
 import json
 import sqlite3
 from pathlib import Path
@@ -141,7 +141,7 @@ def build_feature_lookup():
 
 def build_policy_context(collection, subscriber_id, risk_band,
                          tenure_months, failed_recharges):
-    """Retrieve top policy chunks and reconstruct adjacent overlapping chunks."""
+    """Retrieve and format the top three policy chunks separately."""
 
     query = (
         f"retention offer for a {risk_band} risk subscriber "
@@ -154,42 +154,15 @@ def build_policy_context(collection, subscriber_id, risk_band,
         query,
         k=3,
     )
-    # Group retrieved chunks by their source file.
-    grouped = {}
-
-    for chunk in chunks:
-        source = chunk["source"]
-        grouped.setdefault(source, []).append(chunk)
 
     context_parts = []
 
-    for source, source_chunks in grouped.items():
-        # Restore original document order.
-        source_chunks.sort(key=lambda item: item["chunk"])
-
-        merged_text = source_chunks[0]["text"]
-
-        for next_chunk in source_chunks[1:]:
-            next_text = next_chunk["text"]
-
-            # Find the largest overlap between the previous text
-            # and the next chunk, up to 60 characters.
-            overlap = min(60, len(merged_text), len(next_text))
-
-            while overlap > 0:
-                if merged_text.endswith(next_text[:overlap]):
-                    break
-                overlap -= 1
-
-            merged_text += next_text[overlap:]
-
+    for chunk in chunks:
         context_parts.append(
-            f"[{source}]\n{merged_text}"
+            f"[{chunk['source']}]\n{chunk['text']}"
         )
 
-    context = "\n\n".join(context_parts)
-
-    return context, chunks
+    return "\n\n".join(context_parts), chunks
 
 
 def build_messages(facts, policy_context):

@@ -646,7 +646,16 @@ The nearest centroid was segment 3, New At-Risk Subscribers. The result was also
 
 ### 4. Viewing Feature Correlation Analysis
 
-The correlation matrix was calculated for four viewing-related features. The following pairs had an absolute correlation greater than 0.9.
+The correlation matrix was calculated for four viewing-related features.
+
+| Feature | Hours Watched | HD Hours | Sports Hours | Channels Watched |
+|---|---:|---:|---:|---:|
+| Hours Watched | 1.000 | 0.979 | 0.947 | 0.938 |
+| HD Hours | 0.979 | 1.000 | 0.927 | 0.921 |
+| Sports Hours | 0.947 | 0.927 | 1.000 | 0.891 |
+| Channels Watched | 0.938 | 0.921 | 0.891 | 1.000 |
+
+The following pairs had an absolute correlation greater than 0.9:
 
 | Feature Pair | Correlation |
 |---|---:|
@@ -789,6 +798,14 @@ The few-shot classifier made four incorrect predictions:
 
 The zero-shot predictions for these tickets were also reviewed during evaluation.
 
+**Proposed prompt improvements**
+
+The prompt can be improved by adding clearer category definitions and contrasting examples for commonly confused categories, especially `plan_change` versus `billing` and `cancellation` versus `signal`. It should also instruct the model to identify the subscriber's primary intent and distinguish a service problem from an explicit request to cancel or change a plan.
+
+**Chain-of-Thought prompting**
+
+A reasoning step can help the model identify the customer's primary intent, compare it against the category definitions and select the most appropriate label. However, requesting additional reasoning increases token usage and response latency, so it should be evaluated against the accuracy improvement to determine whether the extra cost is justified.
+
 Output: `outputs/ticket_classification.csv`
 
 ### 3. Structured Ticket Extraction
@@ -797,14 +814,25 @@ Used Pydantic validation to extract structured information from 150 tickets.
 
 - Total tickets: 150
 - Valid extracted records: 146
+- Valid records on the first attempt: 118
+- Records recovered after one retry: 28
+- Records requiring manual review: 4
 - Refund requests: 31
 - Records with null subscriber IDs: 75
-- Tickets requiring manual review: T0018, T0059, T0104 and T0141
 - Rate-limit responses recovered: 23
 
-Invalid or unreadable responses were handled through validation and manual review rather than allowing the pipeline to crash.
+**First-attempt validation failures:**
 
-The extraction pipeline uses validation and retry handling for malformed responses and invalid field values. Records that cannot be validated are marked for manual review.
+A total of 32 records failed validation on the first attempt:
+
+| Failure type | Count | Details |
+|---|---:|---|
+| Invalid JSON | 16 | 12 responses contained chatty prose around JSON; 4 were unreadable |
+| Schema validation errors | 16 | 6 had urgency values outside the allowed range; 10 had invalid categories |
+
+Of the 32 initial failures, 28 were recovered after one retry. The remaining four tickets — T0018, T0059, T0104 and T0141 — required manual review.
+
+Invalid or unreadable responses were handled through validation and retry handling rather than allowing the pipeline to crash. Records that could not be validated were marked for manual review.
 
 Output: `outputs/ticket_extractions.jsonl`
 
@@ -842,6 +870,16 @@ The similarity threshold was calibrated to **0.31884774565696716**.
 | Unanswerable | -0.046615 | 0.303703 |
 
 The threshold was selected between the highest unanswerable similarity and the lowest answerable similarity. This allowed the retrieval pipeline to distinguish the evaluated answerable questions from the unanswerable questions and return the exact fallback response when policy evidence was insufficient.
+**Retrieval evaluation and baseline comparison**
+
+- Top-1 retrieval accuracy: 12/12 answerable questions (100%).
+- Top-3 retrieval accuracy: 12/12 answerable questions (100%).
+- Keyword-based baseline accuracy: 9/12 answerable questions (75%).
+- The vector retrieval approach improved top-3 retrieval accuracy over the keyword baseline by 3 questions.
+
+The closest unanswerable question was *"Is international roaming available on the mobile app?"*, with a similarity score of 0.303703. This was approximately 0.015145 below the calibrated threshold of 0.318848.
+
+The relatively narrow gap highlights the need to test the threshold with additional questions and policy variations before operational use.
 
 Output: `outputs/rag_eval.csv`
 
